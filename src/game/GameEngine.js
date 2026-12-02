@@ -481,12 +481,20 @@ export class GameEngine {
   }
 
   startGame(levelIndex = 0) {
+    const safeReq = Math.max(0, Math.min(this.levelManager.getCount() - 1, levelIndex));
+    const reqDef = this.levelManager.getDefinition(safeReq);
+    const reqNum = reqDef?.levelNumber || safeReq + 1;
+    const reqWorld = reqDef?.worldNumber || Math.floor(safeReq / 5) + 1;
+    const targetIndex = this.campaign.isLevelUnlocked(reqNum, reqWorld)
+      ? safeReq
+      : Math.max(0, (this.campaign.progress.unlockedLevel || 1) - 1);
+
     this.deaths = 0;
     this.levelDeaths = 0;
     this.totalElapsedTime = 0;
     this.lastLevelResult = null;
     this.behaviorAnalyzer.resetFull();
-    this.loadLevel(levelIndex, true);
+    this.loadLevel(targetIndex, true);
     this.campaign.recordRunStarted();
     this.state = GAME_STATES.PLAYING;
     this.loop.setPaused(false);

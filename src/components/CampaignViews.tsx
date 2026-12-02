@@ -12,7 +12,6 @@ import {
   Star,
   Timer,
   Trophy,
-  Unlock,
   Volume2,
   VolumeX,
   Gamepad2,
@@ -198,7 +197,6 @@ interface CampaignMapViewProps {
   onSelectWorld: (worldNum: number) => void;
   onSelectLevel: (levelIdx: number) => void;
   onPlayLevel: (levelIdx: number) => void;
-  onToggleProgressionLock: () => void;
 }
 
 export function CampaignMapView({
@@ -210,7 +208,6 @@ export function CampaignMapView({
   onSelectWorld,
   onSelectLevel,
   onPlayLevel,
-  onToggleProgressionLock,
 }: CampaignMapViewProps) {
   const worldProgressList = summary.worlds || [];
   const activeWorldMeta = WORLD_META.find((w) => w.number === selectedWorld) || WORLD_META[0];
@@ -234,28 +231,10 @@ export function CampaignMapView({
               {summary.totalStars}/{summary.maxStars || 90} Stars · {summary.bossesDefeated || 0}/6 Bosses · {summary.hiddenExitsFound || 0}/6 Hidden Exits · {completionPct}% Complete
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onToggleProgressionLock}
-            className={`inline-flex items-center gap-1.5 rounded-lg border-2 border-slate-900 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
-              summary.allUnlocked
-                ? 'bg-sky-100 text-slate-900 hover:bg-sky-200'
-                : 'bg-amber-300 text-slate-950 hover:bg-amber-200'
-            }`}
-            title="Toggle between All Stages Unlocked and Boss-Gated World Progression"
-          >
-            {summary.allUnlocked ? (
-              <>
-                <Unlock className="h-3.5 w-3.5" />
-                Free Play: All 30 Unlocked
-              </>
-            ) : (
-              <>
-                <Lock className="h-3.5 w-3.5" />
-                Boss-Gated Lock Active
-              </>
-            )}
-          </button>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 whitespace-nowrap shrink-0">
+            <Lock className="h-3.5 w-3.5 text-amber-600" />
+            World {summary.unlockedWorld || 1}/6 Unlocked
+          </span>
         </div>
 
         <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-md border border-slate-900 bg-slate-200">
@@ -782,7 +761,6 @@ export function StatsAndSettingsPanel({
   onToggleMute,
   onToggleTouchControls,
   onToggleAutoLandscape,
-  onToggleProgressionLock,
   onResetSave,
 }: {
   summary: CampaignSummarySnapshot;
@@ -795,7 +773,6 @@ export function StatsAndSettingsPanel({
   onToggleMute: () => void;
   onToggleTouchControls: () => void;
   onToggleAutoLandscape: () => void;
-  onToggleProgressionLock: () => void;
   onResetSave: () => void;
 }) {
   const statRows = [
@@ -901,23 +878,11 @@ export function StatsAndSettingsPanel({
             </span>
             <span>{autoLandscape ? 'Enabled (Auto)' : 'Off'}</span>
           </button>
-
-          <button
-            type="button"
-            onClick={onToggleProgressionLock}
-            className="w-full flex items-center justify-between rounded-xl border-2 border-slate-900 bg-sky-50 px-3 py-2 text-xs font-bold text-slate-900 hover:bg-sky-100"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              {summary.allUnlocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
-              Stage Unlock Mode
-            </span>
-            <span>{summary.allUnlocked ? 'All 30 Unlocked (Free Play)' : 'Boss-Gated Lock'}</span>
-          </button>
         </div>
 
         <div className="border-t border-slate-200 pt-3 flex items-center justify-between gap-2">
           <span className="text-[11px] text-slate-500">
-            Saved locally · Schema v{summary.schemaVersion || 2}
+            Progress saved locally
           </span>
           <button
             type="button"

@@ -17,6 +17,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Share2,
   Sparkles,
   Star,
   Swords,
@@ -46,6 +47,7 @@ import {
   tryEnterNativeLandscape,
 } from './game/LandscapeManager.js';
 import { LevelRepository } from './game/LevelData.js';
+import { resolvePageMetadata, syncClientHeadMetadata } from './seo/pageMetadata.js';
 
 interface BossSnapshot {
   name: string;
@@ -140,18 +142,38 @@ export default function App() {
   const engineRef = useRef<GameEngine | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const initialRouteMeta = useRef(
+    typeof window !== 'undefined'
+      ? resolvePageMetadata(`${window.location.pathname}${window.location.search}`)
+      : resolvePageMetadata('/')
+  );
+
   const [gameState, setGameState] = useState<string>(GAME_STATES.TITLE_MENU);
-  const [menuPanel, setMenuPanel] = useState<null | 'map' | 'rewards' | 'challenges' | 'achievements' | 'stats'>(null);
-  const [selectedWorld, setSelectedWorld] = useState<number>(1);
-  const [selectedLevel, setSelectedLevel] = useState<number>(0);
+  const [menuPanel, setMenuPanel] = useState<null | 'map' | 'rewards' | 'challenges' | 'achievements' | 'stats'>(
+    () => (initialRouteMeta.current.menuPanel as any) ?? null
+  );
+  const [mapRouteFocus, setMapRouteFocus] = useState<'stages' | 'world' | 'stage'>(() => {
+    const key = initialRouteMeta.current.pageKey || '';
+    if (key.startsWith('stage_')) return 'stage';
+    if (key.startsWith('world_')) return 'world';
+    return 'stages';
+  });
+  const [selectedWorld, setSelectedWorld] = useState<number>(
+    () => initialRouteMeta.current.worldNumber || 1
+  );
+  const [selectedLevel, setSelectedLevel] = useState<number>(
+    () => initialRouteMeta.current.levelIndex || 0
+  );
   const [difficulty, setDifficulty] = useState<string>('adaptive');
   const [muted, setMuted] = useState<boolean>(false);
   const [autoLandscape, setAutoLandscape] = useState<boolean>(true);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
     getViewportDimensions()
   );
-  const [showEditor, setShowEditor] = useState<boolean>(false);
+  const [showEditor, setShowEditor] = useState<boolean>(() => Boolean(initialRouteMeta.current.showEditor));
   const [confirmResetSave, setConfirmResetSave] = useState<boolean>(false);
+  const [shareCopied, setShareCopied] = useState<boolean>(false);
+  const shareCopiedTimerRef = useRef<number | null>(null);
   const [toastAchievement, setToastAchievement] = useState<AchievementDef | null>(null);
   const [savedCustomLevels, setSavedCustomLevels] = useState<any[]>(() =>
     LevelRepository.loadSavedLevels()
@@ -207,6 +229,18 @@ export default function App() {
     engineRef.current = engine;
     engine.mount();
 
+    // Sync initial URL stage preview cleanly if unlocked (otherwise keep safe unlocked stage)
+    const initMeta = initialRouteMeta.current;
+    if (initMeta.levelIndex > 0) {
+      const targetDef: any = CAMPAIGN_LEVELS[initMeta.levelIndex];
+      if (targetDef && engine.isLevelUnlocked(targetDef.levelNumber, targetDef.worldNumber)) {
+        engine.loadLevel(initMeta.levelIndex, true);
+      } else {
+        const unlockedIdx = Math.max(0, (engine.campaign.progress.unlockedLevel || 1) - 1);
+        setSelectedLevel(unlockedIdx);
+      }
+    }
+
     const savedSettings = engine.campaign.getSettings();
     if (savedSettings.difficulty) setDifficulty(savedSettings.difficulty);
     if (typeof savedSettings.muted === 'boolean') setMuted(savedSettings.muted);
@@ -236,13 +270,37 @@ export default function App() {
     window.addEventListener('orientationchange', handleViewportChange);
     window.visualViewport?.addEventListener('resize', handleViewportChange);
 
+    const handlePopState = () => {
+      const nextMeta = resolvePageMetadata(`${window.location.pathname}${window.location.search}`);
+      setShowEditor(Boolean(nextMeta.showEditor));
+      setMenuPanel((nextMeta.menuPanel as any) ?? null);
+      if (nextMeta.worldNumber) setSelectedWorld(nextMeta.worldNumber);
+      if (nextMeta.pageKey?.startsWith('stage_')) {
+        setMapRouteFocus('stage');
+        const lvlDef: any = CAMPAIGN_LEVELS[nextMeta.levelIndex];
+        if (lvlDef && engine.isLevelUnlocked(lvlDef.levelNumber, lvlDef.worldNumber)) {
+          setSelectedLevel(nextMeta.levelIndex);
+          engine.loadLevel(nextMeta.levelIndex, true);
+        }
+      } else if (nextMeta.pageKey?.startsWith('world_')) {
+        setMapRouteFocus('world');
+      } else {
+        setMapRouteFocus('stages');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('orientationchange', handleViewportChange);
       window.visualViewport?.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('popstate', handlePopState);
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
+      }
+      if (shareCopiedTimerRef.current !== null) {
+        window.clearTimeout(shareCopiedTimerRef.current);
       }
       engine.destroy();
       engineRef.current = null;
@@ -270,9 +328,9 @@ export default function App() {
   }, [isAutoLandscapeRotated, viewport.width, viewport.height]);
 
   const summary: CampaignSummarySnapshot = hud.campaignSummary ?? {
-    unlockedLevel: CAMPAIGN_LEVELS.length,
-    unlockedWorld: 6,
-    allUnlocked: true,
+    unlockedLevel: 1,
+    unlockedWorld: 1,
+    allUnlocked: false,
     completedCount: 0,
     totalLevels: CAMPAIGN_LEVELS.length,
     totalCoins: 0,
@@ -324,12 +382,84 @@ export default function App() {
     engineRef.current?.setDifficulty(mode);
   };
 
+  // Keep browser URL & dynamic Open Graph / Twitter head metadata synchronized with active view
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let routePath = '/';
+    if (showEditor) {
+      routePath = '/builder';
+    } else if (gameState !== GAME_STATES.TITLE_MENU && !hud.isCustomLevel) {
+      routePath = `/stage/${hud.levelNumber}`;
+    } else if (menuPanel === 'rewards') {
+      routePath = '/skins';
+    } else if (menuPanel === 'challenges') {
+      routePath = '/challenges';
+    } else if (menuPanel === 'achievements') {
+      routePath = '/trophies';
+    } else if (menuPanel === 'stats') {
+      routePath = '/stats';
+    } else if (menuPanel === 'map') {
+      if (mapRouteFocus === 'stage') {
+        routePath = `/stage/${selectedLevel + 1}`;
+      } else if (mapRouteFocus === 'world') {
+        routePath = `/world/${selectedWorld}`;
+      } else {
+        routePath = '/stages';
+      }
+    }
+
+    const routeMeta = resolvePageMetadata(routePath);
+    syncClientHeadMetadata(routeMeta, window.location.origin);
+    if (window.location.pathname !== routeMeta.canonicalPath) {
+      window.history.replaceState(null, '', routeMeta.canonicalPath);
+    }
+  }, [gameState, showEditor, menuPanel, mapRouteFocus, selectedWorld, selectedLevel, hud.levelNumber, hud.isCustomLevel]);
+
+  const handleShareCurrentPage = async (explicitPath?: string) => {
+    if (typeof window === 'undefined') return;
+    const targetPath = explicitPath || window.location.pathname || '/';
+    const routeMeta = resolvePageMetadata(targetPath);
+    const shareUrl = `${window.location.origin}${routeMeta.canonicalPath}`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: routeMeta.title,
+          text: routeMeta.description,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // User canceled or native share unsupported; fall back to clipboard copy
+      }
+    }
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      }
+    } catch {
+      // Ignore clipboard permission errors
+    }
+
+    setShareCopied(true);
+    if (shareCopiedTimerRef.current !== null) {
+      window.clearTimeout(shareCopiedTimerRef.current);
+    }
+    shareCopiedTimerRef.current = window.setTimeout(() => {
+      setShareCopied(false);
+      shareCopiedTimerRef.current = null;
+    }, 2000);
+  };
+
   const handlePreviewLevel = (levelIdx: number) => {
+    setMapRouteFocus('stage');
     setSelectedLevel(levelIdx);
     engineRef.current?.loadLevel(levelIdx, true);
   };
 
   const handleSelectWorld = (worldNum: number) => {
+    setMapRouteFocus('world');
     setSelectedWorld(worldNum);
     const firstOfWorld = CAMPAIGN_LEVELS.findIndex((l: any) => l.worldNumber === worldNum);
     if (firstOfWorld >= 0) {
@@ -338,7 +468,8 @@ export default function App() {
         engineRef.current?.isLevelUnlocked(lvl.levelNumber, lvl.worldNumber) ??
         (summary.allUnlocked || lvl.levelNumber <= summary.unlockedLevel);
       if (unlocked) {
-        handlePreviewLevel(firstOfWorld);
+        setSelectedLevel(firstOfWorld);
+        engineRef.current?.loadLevel(firstOfWorld, true);
       }
     }
   };
@@ -355,11 +486,6 @@ export default function App() {
 
   const refreshSavedLevels = () => {
     setSavedCustomLevels(LevelRepository.loadSavedLevels());
-  };
-
-  const handleToggleProgressionLock = () => {
-    const currentlyAllUnlocked = Boolean(summary.allUnlocked);
-    engineRef.current?.setProgressionLocked(currentlyAllUnlocked);
   };
 
   const handleResetProgress = () => {
@@ -595,15 +721,26 @@ export default function App() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-                title={muted ? 'Unmute sound' : 'Mute sound'}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-slate-900 bg-slate-100 text-slate-900 hover:bg-slate-200 transition-colors"
-              >
-                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleShareCurrentPage('/')}
+                  aria-label="Share game link"
+                  title="Copy shareable link with rich preview"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border-2 border-slate-900 bg-slate-100 text-slate-900 hover:bg-slate-200 transition-colors"
+                >
+                  {shareCopied ? <Check className="h-4 w-4 text-emerald-600" /> : <Share2 className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+                  title={muted ? 'Unmute sound' : 'Mute sound'}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border-2 border-slate-900 bg-slate-100 text-slate-900 hover:bg-slate-200 transition-colors"
+                >
+                  {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
 
             <div className="mt-5 space-y-2.5">
@@ -619,7 +756,10 @@ export default function App() {
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setMenuPanel('map')}
+                  onClick={() => {
+                    setMapRouteFocus('stages');
+                    setMenuPanel('map');
+                  }}
                   className="flex items-center justify-center gap-1.5 rounded-xl border-2 border-slate-900 bg-slate-100 px-3 py-2.5 font-display text-sm font-bold text-slate-900 hover:bg-slate-200 active:translate-y-0.5 shadow-[0_3px_0_#0f172a] whitespace-nowrap"
                 >
                   <Map className="h-4 w-4" />
@@ -698,6 +838,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setConfirmResetSave(false);
+                        if (tab.id === 'map') setMapRouteFocus('stages');
                         setMenuPanel(tab.id as any);
                       }}
                       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
@@ -713,11 +854,30 @@ export default function App() {
                 })}
               </div>
 
-              <div className="flex items-center gap-3">
-                <span className="hidden sm:inline-flex items-center gap-1 text-xs font-bold font-mono-tabular text-amber-700">
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline-flex items-center gap-1 text-xs font-bold font-mono-tabular text-amber-700 mr-1">
                   <Coins className="h-4 w-4 fill-amber-400 text-slate-900" />
                   {summary.walletCoins ?? 0}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => void handleShareCurrentPage()}
+                  aria-label="Share this page link"
+                  title="Copy shareable link for this page"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-slate-900 bg-sky-100 px-2.5 text-xs font-bold text-slate-900 hover:bg-sky-200"
+                >
+                  {shareCopied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="h-3.5 w-3.5" />
+                      Share
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => setMenuPanel(null)}
@@ -743,7 +903,6 @@ export default function App() {
                   onSelectWorld={handleSelectWorld}
                   onSelectLevel={handlePreviewLevel}
                   onPlayLevel={(idx) => handleStart(idx)}
-                  onToggleProgressionLock={handleToggleProgressionLock}
                 />
               )}
 
@@ -771,7 +930,6 @@ export default function App() {
                   onToggleMute={handleToggleMute}
                   onToggleTouchControls={handleToggleTouchControls}
                   onToggleAutoLandscape={handleToggleAutoLandscape}
-                  onToggleProgressionLock={handleToggleProgressionLock}
                   onResetSave={handleResetProgress}
                 />
               )}
@@ -1001,7 +1159,16 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => void handleShareCurrentPage(`/stage/${hud.levelNumber}`)}
+                className="w-full flex items-center justify-center gap-1.5 rounded-xl border-2 border-slate-900 bg-sky-100 px-5 py-2 font-display text-sm font-bold text-slate-900 hover:bg-sky-200 shadow-[0_2px_0_#0f172a]"
+              >
+                {shareCopied ? <Check className="h-4 w-4 text-emerald-700" /> : <Share2 className="h-4 w-4" />}
+                {shareCopied ? 'Stage Link Copied!' : `Share Stage ${hud.levelNumber}`}
+              </button>
+              <button
+                type="button"
                 onClick={() => {
+                  setMapRouteFocus('stages');
                   setMenuPanel('map');
                   engineRef.current?.returnToMenu();
                 }}

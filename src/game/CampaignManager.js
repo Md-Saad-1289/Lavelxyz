@@ -8,12 +8,11 @@ import {
 
 export { ACHIEVEMENT_DEFS, CHALLENGE_DEFS, SECRET_REWARD_DEFS, SKIN_DEFS, calculateStarRating };
 
-export const SAVE_SCHEMA_VERSION = 2;
+export const SAVE_SCHEMA_VERSION = 3;
 const CAMPAIGN_STORAGE_KEY = 'gotcha_hollow_campaign_v1';
 
-// Kept true by default per user request ("Ekn apatoto sob lavel unlock koro");
-// can be toggled to false anytime via UI Progression Lock or constructor options.
-const DEFAULT_UNLOCK_ALL = true;
+// Production release: levels are locked behind sequential stage & World Boss progression.
+const DEFAULT_UNLOCK_ALL = false;
 
 function createDefaultProgress(totalLevels = 30, enforceProgression = !DEFAULT_UNLOCK_ALL) {
   const allUnlocked = !enforceProgression;
@@ -92,7 +91,7 @@ export function migrateSaveData(rawObj, totalLevels = 30, defaultEnforceProgress
     },
   };
 
-  // Migrate v1 -> v2 fields if upgrading from v1
+  // Migrate v1 -> v2+ fields if upgrading from v1
   if ((rawObj.schemaVersion || 1) < 2) {
     if (typeof rawObj.walletCoins !== 'number') {
       migrated.walletCoins = Math.max(0, Number(rawObj.totalCoins) || 0);
@@ -116,11 +115,31 @@ export function migrateSaveData(rawObj, totalLevels = 30, defaultEnforceProgress
         }
       }
     }
-    if (!defaultEnforceProgression) {
-      migrated.allUnlocked = true;
-      migrated.unlockedLevel = totalLevels;
-      migrated.unlockedWorld = 6;
+  }
+
+  // Migrate pre-v3 saves (including unlocked test-phase saves) into boss-gated progression
+  if ((rawObj.schemaVersion || 1) < 3 && defaultEnforceProgression) {
+    migrated.allUnlocked = false;
+    let contiguousWorld = 1;
+    while (contiguousWorld <= 5 && migrated.worldsBossDefeated.includes(contiguousWorld)) {
+      contiguousWorld++;
     }
+    let highestCleared = 0;
+    for (const [idStr, stat] of Object.entries(migrated.levels)) {
+      if (stat && stat.completed) {
+        const num = Number(idStr);
+        const w = Math.ceil(num / 5);
+        if (w <= contiguousWorld && num > highestCleared) {
+          highestCleared = num;
+        }
+      }
+    }
+    const maxAllowedLevelByWorld = contiguousWorld * 5;
+    migrated.unlockedWorld = Math.min(6, contiguousWorld);
+    migrated.unlockedLevel = Math.max(
+      1,
+      Math.min(totalLevels, Math.min(highestCleared + 1, maxAllowedLevelByWorld))
+    );
   }
 
   // Ensure valid skin equipped
