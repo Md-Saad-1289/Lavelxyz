@@ -1,0 +1,6 @@
+{
+  "name": "Gotcha! Hollow — 2D Cartoon Troll Platformer",
+  "description": "An original 2D cartoon troll platformer built with HTML5 Canvas and modular Vanilla JavaScript featuring delta-time physics, checkpoints, and mischievous traps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
